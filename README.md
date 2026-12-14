@@ -126,6 +126,7 @@ open.
 | | |
 | --- | --- |
 | Laravel Go | `go.laravel.com` v0.3.0 (Go 1.27) |
+| Hibira core | `github.com/hibira-io/go` v0.4.0 (`localchat`) |
 | Databases | SQLite, PostgreSQL, MySQL, MariaDB (Laravel Go's drivers) |
 | Spec | Hibira Chat v1.1, Core level + reactions, replies, search, metadata, archive/mute |
 | Not yet | Attachments, mentions, pins, moderation |
