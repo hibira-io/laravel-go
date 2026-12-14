@@ -1,0 +1,90 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # Laravel Go needs Go 1.27; the package tests run on SQLite.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27"
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+
+  conformance:
+    # The shared HTTP conformance suite (hibira-io/chat-ui spec/conformance)
+    # against a Laravel Go app with the package, on SQLite, PostgreSQL and MySQL.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: chat
+          POSTGRES_PASSWORD: chat
+          POSTGRES_DB: chat
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U chat" --health-interval 5s --health-timeout 5s --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: chat
+          MYSQL_DATABASE: chat
+          MYSQL_USER: chat
+          MYSQL_PASSWORD: chat
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pchat" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Fetch the shared conformance suite
+        run: |
+          git clone --depth 1 https://github.com/hibira-io/chat-ui.git /tmp/chat-ui
+          if [ ! -f /tmp/chat-ui/spec/conformance/conformance.test.mjs ]; then
+            git -C /tmp/chat-ui fetch --depth 1 origin claude/project-thread-48u3zc
+            git -C /tmp/chat-ui checkout FETCH_HEAD
+          fi
+      - run: go build -o /tmp/app ./internal/conformanceapp
+      - name: Conformance suite on SQLite, PostgreSQL and MySQL
+        env:
+          APP_ENV: local
+          APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          HIBIRA_CHAT_API_GROUP: "true"
+          HIBIRA_CHAT_PATH: /chat
+          # reverb signs channel grants locally; the outbox is off, so
+          # nothing is published to the placeholder host.
+          BROADCAST_CONNECTION: reverb
+          REVERB_APP_ID: app
+          REVERB_APP_KEY: key
+          REVERB_APP_SECRET: secret
+          REVERB_HOST: 127.0.0.1
+          REVERB_PORT: "9"
+          REVERB_SCHEME: http
+          HIBIRA_CHAT_OUTBOX: "off"
+        run: |
+          for url in "sqlite:/tmp/conformance.sqlite" "postgres://chat:chat@127.0.0.1:5432/chat" "mysql://chat:chat@127.0.0.1:3306/chat"; do
+            echo "::group::$url"
+            rm -f /tmp/conformance.sqlite*
+            DATABASE_URL="$url" /tmp/app migrate
+            DATABASE_URL="$url" /tmp/app serve --port 8091 & pid=$!
+            for i in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1:8091/api/chat/me && break; sleep 0.2; done
+            CHAT_BASE_URL=http://127.0.0.1:8091/api/chat CHAT_TOKEN_A=token-a CHAT_TOKEN_B=token-b CHAT_TOKEN_C=token-c CHAT_TOKEN_T=token-t \
+              CHAT_AUTH_URL=http://127.0.0.1:8091/broadcasting/auth node --test /tmp/chat-ui/spec/conformance/conformance.test.mjs
+            kill $pid; wait $pid 2>/dev/null || true
+            echo "::endgroup::"
+          done
