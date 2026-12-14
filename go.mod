@@ -3,7 +3,7 @@ module github.com/hibira-io/laravel-go
 go 1.27.0
 
 require (
-	github.com/hibira-io/go v0.3.1-0.20261212034247-78d773edf048
+	github.com/hibira-io/go v0.4.0
 	go.laravel.com v0.3.0
 )
 
